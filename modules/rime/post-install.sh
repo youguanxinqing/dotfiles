@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
 # 装好的鼠须管不在输入法列表里，配置也没部署：要在系统设置里手动加、再点「重新部署」。
-# 这里用鼠须管自带的命令行做掉这两件事。
-# 已经部署过（build/ 在）的不重新部署。
+# 这里用鼠须管自带的命令行做掉这两件事。已经部署过（build/ 在）的什么也不做。
 
 set -euo pipefail
 
@@ -16,13 +15,18 @@ SQUIRREL="/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel"
 "$SQUIRREL" --enable-input-source >/dev/null 2>&1 || true
 
 if [[ ! -d "$HOME/Library/Rime/build" ]]; then
-  # --build 在当前目录直接编译方案，不需要鼠须管在运行；--reload 只是通知一个
-  # 正在运行的鼠须管，刚装完它还没被选中过、没在跑，通知了也没人收。
-  echo "Deploying the Rime config…"
-  (cd "$HOME/Library/Rime" && "$SQUIRREL" --build >/dev/null 2>&1) || echo "Rime deploy failed; deploy again from the Squirrel menu." >&2
-  # 刚装的输入法，系统常常要等用户在菜单里选过一次（或注销重登）才肯切，
-  # 失败不算错，说清楚就行。
+  # 刚装完的鼠须管，系统不会因为用户在菜单里选中它就把进程拉起来：选了、打字，
+  # 照样是英文，连日志都没有。先手动起一次，再让它做完整部署 —— --reload 只通知
+  # 正在运行的鼠须管，--build 只编译方案、不生成 squirrel.yaml。
+  echo "Starting Squirrel and deploying the Rime config…"
+  open -g "/Library/Input Methods/Squirrel.app" || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    procs="$(ps -ax -o comm=)"
+    grep -q '/Input Methods/Squirrel.app/Contents/MacOS/Squirrel$' <<<"$procs" && break
+    sleep 1
+  done
+  "$SQUIRREL" --reload || true
   if ! "$SQUIRREL" --select-input-source im.rime.inputmethod.Squirrel.Hans >/dev/null 2>&1; then
-    echo "Pick Squirrel from the input menu once (or log out and back in) to start using it."
+    echo "Pick Squirrel from the input menu once to start using it."
   fi
 fi
