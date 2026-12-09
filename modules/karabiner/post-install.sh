@@ -10,9 +10,11 @@ set -euo pipefail
 APP=/Applications/Karabiner-Elements.app
 [[ -d "$APP" ]] || exit 0
 
-# ps 而不是 pgrep：这些服务由 launchd 按绝对路径启动。
-if ps -ax -o comm= | grep -q '/Karabiner-Core-Service$' \
-  && ps -ax -o comm= | grep -q '/Karabiner-Console-User-Server$'; then
+# ps 而不是 pgrep：这些服务由 launchd 按绝对路径启动。先存进变量再 grep：
+# `ps | grep -q` 在 pipefail 下，grep 一命中就退出，ps 吃 SIGPIPE，整条管道算失败。
+procs="$(ps -ax -o comm=)"
+if grep -q '/Karabiner-Core-Service$' <<<"$procs" \
+  && grep -q '/Karabiner-Console-User-Server$' <<<"$procs"; then
   exit 0
 fi
 
