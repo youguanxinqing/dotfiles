@@ -19,6 +19,9 @@ git -C "$UPSTREAM" add init.lua
 # 身份不带 @：check-private.sh 会把任何 a@b 当成邮箱拦下来，而这只是个假作者。
 git -C "$UPSTREAM" -c user.email=test -c user.name=test commit -qm init
 export DOTFILES_NVIM_REPO="$UPSTREAM"
+# 只是个字符串：断言 push URL 被设上，以及 origin 为它的旧 clone 也算我们的。
+PUSH="$TEST_ROOT/push-upstream"
+export DOTFILES_NVIM_PUSH_REPO="$PUSH"
 
 CONFIG="$TEST_HOME/.config/nvim"
 
@@ -27,6 +30,8 @@ CONFIG="$TEST_HOME/.config/nvim"
 HOME="$TEST_HOME" "$NVIM" install
 [ -f "$CONFIG/init.lua" ] || die "install produced no init.lua"
 HOME="$TEST_HOME" "$NVIM" check
+[ "$(git -C "$CONFIG" remote get-url origin)" = "$UPSTREAM" ] || die "install did not fetch from the clone URL"
+[ "$(git -C "$CONFIG" remote get-url --push origin)" = "$PUSH" ] || die "install did not set the push URL"
 # 幂等：重跑不该报错，也不该重新 clone。
 HOME="$TEST_HOME" "$NVIM" install
 HOME="$TEST_HOME" "$NVIM" check
@@ -34,6 +39,11 @@ HOME="$TEST_HOME" "$NVIM" check
 # clean 不碰配置 —— 里面可能有没推的提交。
 HOME="$TEST_HOME" "$NVIM" clean
 [ -f "$CONFIG/init.lua" ] || die "clean deleted the nvim config"
+HOME="$TEST_HOME" "$NVIM" check
+
+# 改 HTTPS 拉取之前的机器：origin 就是 SSH 地址，check 也得认。
+git -C "$CONFIG" remote set-url origin "$PUSH"
+git -C "$CONFIG" config --unset-all remote.origin.pushurl
 HOME="$TEST_HOME" "$NVIM" check
 
 # 别人的配置：不覆盖，也不让 check 变绿。

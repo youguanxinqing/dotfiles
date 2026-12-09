@@ -6,22 +6,27 @@
 # 没有，herdr-nvim 的 <leader>a* 全是死键，而且不报错，只是不响应。
 # 所以走 script installer：把那个仓库 clone 到 ~/.config/nvim。
 #
-# 用 SSH 不用 HTTPS：这个 dotfiles 仓库自己就是 git@github.com: 拉下来的，能跑到
-# 这一步说明 SSH 已经通了。HTTPS clone 出来的 remote 推不上去，而这是个天天在改的
-# 配置仓库 —— 给一个推不动的 remote 比当场 clone 失败更坏，后者至少会喊。
+# HTTPS 拉、SSH 推：仓库是公开的，HTTPS clone 不需要任何凭据，新机器还没往 GitHub
+# 登记 SSH key 时也能先把配置装上（dotfiles 本身也常是 HTTPS clone 下来的，"能跑到
+# 这儿说明 SSH 已通"并不成立）。但这是个天天在改的配置仓库，HTTPS remote 推不上去，
+# 所以 push URL 单独设成 SSH：key 登记好之后直接能推，不用再改 remote。
 
 set -euo pipefail
 
 # 变量只为测试留的口子：test.sh 拿一个本地仓库当上游，不碰网络。
-REPO="${DOTFILES_NVIM_REPO:-git@github.com:youguanxinqing/nvim.git}"
+REPO="${DOTFILES_NVIM_REPO:-https://github.com/youguanxinqing/nvim.git}"
+PUSH_REPO="${DOTFILES_NVIM_PUSH_REPO:-git@github.com:youguanxinqing/nvim.git}"
 TARGET="$HOME/.config/nvim"
 
 # 比对 remote 而不是只看"这儿有没有个 git 仓库"：别人的 nvim 配置也满足后者，
 # 那样 check 会在一台其实没有这份配置的机器上变绿。代价是改了仓库地址之后
-# check 会红，改这里的 REPO 即可。
+# check 会红，改这里的 REPO 即可。origin 是 SSH 地址也算：改成 HTTPS 拉取之前
+# 的机器就是那样 clone 的。
 is_our_clone() {
+  local origin
   [[ -d "$TARGET/.git" ]] || return 1
-  [[ "$(git -C "$TARGET" remote get-url origin 2>/dev/null)" == "$REPO" ]]
+  origin="$(git -C "$TARGET" remote get-url origin 2>/dev/null)" || return 1
+  [[ "$origin" == "$REPO" || "$origin" == "$PUSH_REPO" ]]
 }
 
 case "${1:-}" in
@@ -42,6 +47,7 @@ case "${1:-}" in
     fi
     mkdir -p "$(dirname "$TARGET")"
     git clone "$REPO" "$TARGET"
+    git -C "$TARGET" remote set-url --push origin "$PUSH_REPO"
     echo "Cloned nvim config: $TARGET"
     # 插件不在这里装。init.lua 首次启动自己 bootstrap lazy 并拉全部插件，那是那份
     # 配置的设计；在这儿 headless sync 一遍只是把同样的事提前，代价是 install.sh
