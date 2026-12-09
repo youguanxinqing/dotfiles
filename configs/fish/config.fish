@@ -13,3 +13,7 @@ set -l local_config "$HOME/.config/fish/local.d/local.fish"
 if test -r "$local_config"
     source "$local_config"
 end
+
+# bun
+set --export BUN_INSTALL "$HOME/.bun"
+set --export PATH $BUN_INSTALL/bin $PATH
