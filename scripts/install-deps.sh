@@ -179,6 +179,20 @@ install_homebrew() {
   fi
   command -v curl >/dev/null 2>&1 || { echo "curl is required to install Homebrew." >&2; return 1; }
 
+  # The installer runs with NONINTERACTIVE=1, so it only checks `sudo -n` and
+  # never prompts. On a fresh Mac no sudo credentials are cached yet, and it
+  # fails with a misleading "needs to be an Administrator" message. Ask for the
+  # password here, while a terminal is attached, so the installer finds them.
+  if [[ "$OS" == macos && "$(id -u)" -ne 0 ]] && ! sudo -n true 2>/dev/null; then
+    if [[ -t 0 ]]; then
+      echo "Homebrew needs administrator access; enter your password for sudo."
+      sudo -v || { echo "sudo authentication failed; cannot install Homebrew." >&2; return 1; }
+    else
+      echo "Homebrew needs sudo; run \`sudo -v\` first or rerun from a terminal." >&2
+      return 1
+    fi
+  fi
+
   installer="$(mktemp)"
   curl -fsSL "https://raw.githubusercontent.com/Homebrew/install/$HOMEBREW_INSTALL_COMMIT/install.sh" -o "$installer" || {
     status=$?
