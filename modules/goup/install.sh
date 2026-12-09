@@ -7,7 +7,8 @@ GOUP_BIN="$CARGO_INSTALL_ROOT/bin/goup"
 
 case "${1:-}" in
   check)
-    [[ -x "$GOUP_BIN" ]] && [[ -f "$HOME/.goup/env" ]] && command -v go >/dev/null 2>&1
+    [[ -x "$GOUP_BIN" ]] && [[ -f "$HOME/.goup/env" ]] && [[ -f "$HOME/.goup/env.fish" ]] &&
+      [[ -x "$HOME/.goup/current/bin/go" ]]
     ;;
   install)
     command -v cargo >/dev/null 2>&1 || {
@@ -15,8 +16,13 @@ case "${1:-}" in
       exit 1
     }
     [[ -x "$GOUP_BIN" ]] || cargo install goup-rs
-    [[ -f "$HOME/.goup/env" ]] || "$GOUP_BIN" init
-    command -v go >/dev/null 2>&1 || "$GOUP_BIN" install stable
+    # goup init autodetects the shell running it (bash here), so write the POSIX
+    # and Fish setup scripts explicitly; Fish cannot source the POSIX one.
+    [[ -f "$HOME/.goup/env" ]] || "$GOUP_BIN" init bash
+    [[ -f "$HOME/.goup/env.fish" ]] || "$GOUP_BIN" init fish --name env.fish
+    # Check goup's own toolchain: Homebrew's go (a dependency of gopls and
+    # friends) would otherwise satisfy `command -v go` and skip this.
+    [[ -x "$HOME/.goup/current/bin/go" ]] || "$GOUP_BIN" install stable
     ;;
   clean)
     command -v cargo >/dev/null 2>&1 || exit 0

@@ -15,8 +15,9 @@ end
 
 # goup's environment supports both the default Go toolchain and session-local
 # selection, so it cannot be replaced by a fixed go/gofmt symlink.
-if test -r "$HOME/.goup/env"
-    source "$HOME/.goup/env"
+# ~/.goup/env is POSIX sh; Fish needs the env.fish variant (goup init fish).
+if test -r "$HOME/.goup/env.fish"
+    source "$HOME/.goup/env.fish"
     set -e GOROOT
     # goup's env script registers its directories in fish_user_paths, which Fish
     # keeps behind everything appended to $PATH from here. Homebrew's go — pulled
