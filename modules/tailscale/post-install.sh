@@ -25,8 +25,12 @@ need_sudo() {
 }
 
 daemon_running() {
-  # ps, not pgrep: launchd starts it by absolute path.
-  ps -ax -o comm= | grep -q '/tailscaled$'
+  # ps, not pgrep: launchd starts it by absolute path. Read ps into a variable
+  # first: under pipefail, `ps | grep -q` fails whenever grep exits on the first
+  # match and ps takes SIGPIPE, so a running daemon looked absent.
+  local procs
+  procs="$(ps -ax -o comm=)"
+  grep -q '/tailscaled$' <<<"$procs"
 }
 
 if ! daemon_running; then
