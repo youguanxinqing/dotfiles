@@ -46,3 +46,6 @@ clash-verge-recv/
 clash-verge-rev/
 
 __pycache__/
+
+# Karabiner 在 ~/.config/karabiner（整目录链到 configs/karabiner）里每次改设置都写一份备份
+configs/karabiner/automatic_backups/
