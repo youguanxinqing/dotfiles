@@ -208,6 +208,354 @@ rex.action{
 }
 rex.bind("ctrl+b>f", "tab_jump")
 
+-- ctrl+b u: go to a pane that needs you (herdr's prefix+u, next-agent), on any
+-- machine. ctrl+b t: back to the pane the last u or t left, like `cd -`.
+--
+-- "Needs you" is what the app's sidebar dot shows: a program status (OSC 7501)
+-- of blocked, error or done that the app hasn't marked seen. The app keeps its
+-- read receipts only in its own defaults (Workspace.programActivitySeen), one
+-- per block and record, stamped with the updated_at of the record it saw; no
+-- API reads them. rex.exec runs on the app's own machine, so `defaults` reads
+-- the receipts of the app the key came from. A blocked pane counts even when
+-- seen: it is still waiting for an answer. Order: blocked, error, done, each
+-- oldest first.
+--
+-- Reading statuses when the key is pressed took 0.4 s: a TLS handshake per
+-- machine, then one round trip per pane. So a watcher per machine (WATCH)
+-- keeps them in a file under CACHE_DIR, updated from status events, and the key
+-- only reads files. The pane is then shown through the connection the app
+-- already has to its host (rex.server), or a fresh `rex -S` when that fails.
+--
+-- Rex has no focus events and its own Navigate Back says nothing when the pane
+-- is gone, so t remembers only what u and t left, per app, until a config
+-- reload. A pane left by a click or ctrl+b f is not remembered.
+local NEEDS_YOU = { blocked = 1, error = 2, done = 3 }
+
+-- Reads "session block" and shows that pane, or prints GONE.
+local GOTO_PANE = [==[
+local s, b = (io.read() or ""):match("^(%S+) (%S+)$")
+if not s then return end
+-- Attaching returns the session's view, which says whether the block is still
+-- on screen and in which window, without another round trip. A closed session
+-- fails to attach; a hidden (detached) block is in no window. Both are gone.
+local a = rex.call("session.attach", { session_id = s })
+local w
+for _, win in ipairs(a and a.view and a.view.windows or {}) do
+  for _, l in ipairs(win.layers or {}) do
+    for _, blk in ipairs(l.blocks or {}) do
+      if blk.block_id == b then w = win.window_id end
+    end
+  end
+end
+if not w then print("GONE") return end
+assert(rex.session.focus_block{ session_id = s, block_id = b })
+rex.client.queue("session.select", { session_id = s, window_id = w })
+print("OK")
+]==]
+
+-- Run by `rex [-S host] do --all` as a long-lived process here on the Mac,
+-- with CACHE and VERSION set in front. Keeps every status that may need the
+-- user on one machine in CACHE, one "session block state record updated_at"
+-- row each, under a "# <time> <version>" line. The time is rewritten every
+-- 5 s, so a stale one means the watcher died or hung.
+local WATCH = [==[
+local t = "com.superlogical.terminal"
+local NEED = { blocked = true, error = true, done = true }
+local panes = {}
+
+local function refresh(s, b)
+  local st = rex.block.call(t, "program_status", { session_id = s, block_id = b })
+  local rows = {}
+  for _, r in ipairs(st and st.records or {}) do
+    if NEED[r.state] then
+      rows[#rows + 1] = table.concat({ s, b, r.state, r.id or "", r.updated_at or "" }, "\t")
+    end
+  end
+  panes[b] = rows[1] and rows or nil
+end
+
+local function save()
+  local f = assert(io.open(CACHE .. ".tmp", "w"))
+  f:write("# ", os.time(), " ", VERSION, "\n")
+  for _, rows in pairs(panes) do
+    for _, row in ipairs(rows) do f:write(row, "\n") end
+  end
+  f:close()
+  assert(os.rename(CACHE .. ".tmp", CACHE))
+end
+
+for _, s in ipairs(assert(rex.call("session.attach_all", { event_scope = "session" })).sessions or {}) do
+  for _, b in ipairs((rex.session.list_blocks{ session_id = s.session_id } or {}).blocks or {}) do
+    if b.creator_name == t then refresh(s.session_id, b.block_id) end
+  end
+end
+save()
+
+local function changed(ctx) refresh(ctx.session_id, ctx.block_id) save() end
+rex.on("terminal.program_status_changed", changed)
+rex.on("terminal.program_status_removed", changed)
+rex.on("block_closed", function(_, ev) panes[ev.block_id] = nil save() end)
+rex.on("session_destroyed", function(_, ev)
+  for b, rows in pairs(panes) do
+    if rows[1]:sub(1, #ev.session_id + 1) == ev.session_id .. "\t" then panes[b] = nil end
+  end
+  save()
+end)
+-- A dropped connection may not end the script; a failed call does.
+rex.every(5, function()
+  if not rex.call("server.version") then rex.stop(1) end
+  save()
+end)
+]==]
+
+local function checksum(text)
+  local h = 0
+  for i = 1, #text do h = (h * 31 + text:byte(i)) % 2147483647 end
+  return tostring(h)
+end
+local WATCH_VERSION = checksum(WATCH)
+local CACHE_DIR = (os.getenv("HOME") or "") .. "/Library/Caches/rex-attention"
+
+-- `defaults read` prints dates in UTC; one "block record date" line per receipt.
+local READ_RECEIPTS = [[
+defaults read com.superlogical.rex Workspace.programActivitySeen 2>/dev/null | awk '
+  /^    [a-z]+ = *\(/ { section = $1; next }
+  section != "receipts" { next }
+  $1 == "block" { b = $3; gsub(/[";]/, "", b) }
+  $1 == "date" { d = $3 " " $4; gsub(/"/, "", d) }
+  $1 == "record" { r = $3; gsub(/[";]/, "", r); print b "\t" r "\t" d }']]
+
+-- Seconds since the epoch for "2026-12-11T15:08:23.62+08:00" (a server's
+-- updated_at) or "2026-12-11 07:08:23" (UTC). Whole seconds: receipts have no
+-- fractions. Days from the civil date as in Howard Hinnant's days_from_civil.
+local function utc_seconds(s)
+  local y, mo, d, h, mi, se, zone = s:match("^(%d+)-(%d+)-(%d+)[T ](%d+):(%d+):(%d+)[%.%d]*%s*(.*)$")
+  if not y then return nil end
+  y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+  if mo <= 2 then y = y - 1 end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
+  local days = era * 146097 + yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy - 719468
+  local secs = days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(se)
+  local sign, zh, zm = zone:match("^([+-])(%d%d):?(%d%d)$")
+  if sign then secs = secs - (sign == "+" and 1 or -1) * (tonumber(zh) * 3600 + tonumber(zm) * 60) end
+  return secs
+end
+
+-- A rex command run here on the Mac against one machine ("" for this one):
+-- $1 endpoint, $2 client, $3 script.
+local function rex_do_argv(endpoint, client, script)
+  return { "/usr/bin/env", "MAC_HOME=" .. (os.getenv("HOME") or ""), "/bin/sh", "-c", MAC_REX .. [[
+    exec "$bin/rex" ${1:+-S "$1"} --timeout 3s -C "$2" do -e "$3"]], "sh", endpoint, client, script }
+end
+
+-- name -> endpoint, with "" for this machine, whose rex talks over its socket.
+local function endpoints()
+  local eps = {}
+  for name, ep in machine_list():gmatch("(%S+) (%S*)\n") do eps[name] = name == "mac" and "" or ep end
+  return eps
+end
+
+-- A machine's cached rows, or nil when there is no current cache.
+local function read_cache(name)
+  local f = io.open(CACHE_DIR .. "/" .. name .. ".tsv")
+  if not f then return nil end
+  local stamp, version = (f:read("*l") or ""):match("^# (%d+) (%S+)$")
+  local body = f:read("*a")
+  f:close()
+  if version ~= WATCH_VERSION or os.time() - tonumber(stamp) > 15 then return nil end
+  return body
+end
+
+-- $1 endpoint, $2 script, $3 pid file. The old watcher, if any, is stopped
+-- only when its pid is still a watcher: pids get reused.
+local START_WATCHER = MAC_REX .. [[
+mkdir -p "${3%/*}"
+old=$(cat "$3" 2>/dev/null)
+[ -n "$old" ] && ps -p "$old" -o command= 2>/dev/null | grep -q -- 'do --all' && kill "$old"
+echo $$ >"$3"
+exec "$bin/rex" ${1:+-S "$1"} --timeout 5s do --all -e "$2"
+]]
+
+-- machine -> os.time() of its last start. A machine whose watcher started
+-- within a minute and still has no cache is offline or starting: not waited on.
+local watcher_started = {}
+
+-- name -> cached rows for every machine with a current cache. A machine
+-- without one gets a new watcher; with wait, the key gives it up to 1.5 s to
+-- write its first cache (0.2-0.6 s), so the first press after a restart works.
+local function current_caches(wait)
+  local caches, starting = {}, {}
+  for name, ep in pairs(endpoints()) do
+    caches[name] = read_cache(name)
+    if not caches[name] and os.time() - (watcher_started[name] or 0) > 60 then
+      watcher_started[name] = os.time()
+      local script = ("local CACHE, VERSION = %q, %q\n"):format(CACHE_DIR .. "/" .. name .. ".tsv", WATCH_VERSION) .. WATCH
+      starting[name] = assert(rex.exec.start({ "/usr/bin/env", "MAC_HOME=" .. (os.getenv("HOME") or ""),
+        "/bin/sh", "-c", START_WATCHER, "sh", ep, script, CACHE_DIR .. "/" .. name .. ".pid" },
+        { detach = true, stdout = false, stderr = false }))
+    end
+  end
+  if not wait then return caches end
+  for name, h in pairs(starting) do
+    for _ = 1, 30 do
+      caches[name] = read_cache(name)
+      if caches[name] or not h:running() then break end
+      h:wait(0.05)
+    end
+  end
+  return caches
+end
+
+-- Start the watchers with the config, so the first press finds them ready.
+pcall(current_caches, false)
+
+-- host .. app label -> the app's client ID on that host.
+local app_ids = {}
+
+-- Shows a pane: "OK", "GONE" (closed, or hidden), or nil when its host can't
+-- be reached. A remote pane goes through the connection the app already has
+-- (no handshake, ~3 round trips); if that is refused, through a fresh rex -S.
+local function goto_pane(client, host, session, block)
+  if host ~= "mac" then
+    local ok, res = pcall(function()
+      local srv = rex.server(host)
+      local key = host .. "\0" .. client
+      if not app_ids[key] then
+        local r = assert(srv.call("target.resolve", { kinds = { "client" }, queries = { client } }))
+        app_ids[key] = assert(r.results[1].target).client_id
+      end
+      local a = assert(srv.call("session.attach", { session_id = session }))
+      local w
+      for _, win in ipairs(a.view and a.view.windows or {}) do
+        for _, l in ipairs(win.layers or {}) do
+          for _, b in ipairs(l.blocks or {}) do
+            if b.block_id == block then w = win.window_id end
+          end
+        end
+      end
+      if not w then return "GONE" end
+      assert(srv.call("session.focus_block", { session_id = session, block_id = block }))
+      assert(srv.call("client.perform", { client_id = app_ids[key], action = "session.select",
+        args = { session_id = session, window_id = w } }))
+      return "OK"
+    end)
+    if ok then return res end
+  end
+  local ep = endpoints()[host]
+  if not ep then return nil end
+  local r = rex.exec(rex_do_argv(ep, client, GOTO_PANE), { stdin = session .. " " .. block .. "\n" })
+  return r.stdout:match("GONE") or r.stdout:match("OK")
+end
+
+-- A one-line note over the pane for 1.5 s, red and centred. It doesn't take
+-- focus, so typing goes on in the pane. The float runs on the pane's host;
+-- NixOS has /bin/sh. The app resizes a float after it starts, so the note is
+-- redrawn on WINCH; sh runs the trap between the short sleeps.
+local HINT = SH_PATH .. [[
+msg=$1
+draw() {
+  set -- $(stty size 2>/dev/null)
+  row=$(((${1:-1} + 1) / 2)) col=$(((${2:-0} - ${#msg}) / 2 + 1))
+  [ "$col" -ge 1 ] || col=1
+  printf '\033[?25l\033[2J\033[%d;%dH\033[31m%s' "$row" "$col" "$msg"
+}
+trap draw WINCH
+draw
+i=0
+while [ $i -lt 15 ]; do sleep 0.1; i=$((i + 1)); done
+]]
+
+local function hint(ctx, msg)
+  assert(rex.session.new_layer{
+    window_id = window_of(ctx),
+    bounds    = { 0.3, 0.02, 0.4, 0.06 },
+    focus     = false,
+    layout    = rex.layout.block{
+      flavor  = "com.superlogical.terminal.shell",
+      options = { shell = "none", size = { columns = #msg + 2, rows = 1 }, command = {
+        "/bin/sh", "-c", HINT, "sh", msg,
+      } },
+    },
+  })
+end
+
+-- app label -> { host, session, block }: where t goes back to. Keyed by
+-- label, which every server knows the app by, unlike ctx.client_id.
+local back = {}
+
+local function here(ctx)
+  return { host = ctx.server or "mac", session = ctx.session_id, block = ctx.block_id }
+end
+
+rex.action{
+  name  = "attention_jump",
+  title = "Go to Pane That Needs You",
+  run   = function(ctx)
+    local client = app_client(ctx)
+    local receipts = assert(rex.exec.start({ "/bin/sh", "-c", READ_RECEIPTS }))
+    local caches = current_caches(true)
+
+    local seen, oldest = {}, nil
+    for b, r, d in (assert(receipts:wait(3)).stdout):gmatch("([^\t\n]+)\t([^\t\n]*)\t([^\t\n]+)\n") do
+      local t = utc_seconds(d)
+      local key = b .. "|" .. r
+      if t and (not seen[key] or t > seen[key]) then seen[key] = t end
+      if t and (not oldest or t < oldest) then oldest = t end
+    end
+
+    -- The app keeps its newest 1000 receipts; a record older than all of them
+    -- was seen and then forgotten, not never seen.
+    local best = {}
+    for host, rows in pairs(caches) do
+      for s, b, state, r, at in rows:gmatch("([^\t\n]+)\t([^\t\n]+)\t([^\t\n]+)\t([^\t\n]*)\t([^\t\n]+)\n") do
+        local t = utc_seconds(at) or 0
+        local unseen = t > (seen[b .. "|" .. r] or -1) and (not oldest or t >= oldest)
+        local rank = NEEDS_YOU[state]
+        if rank and b ~= ctx.block_id and (state == "blocked" or unseen) then
+          local c = best[b]
+          if not c or rank < c.rank or (rank == c.rank and t < c.t) then
+            best[b] = { host = host, session = s, block = b, rank = rank, t = t }
+          end
+        end
+      end
+    end
+    local order = {}
+    for _, c in pairs(best) do order[#order + 1] = c end
+    table.sort(order, function(x, y) return x.rank < y.rank or (x.rank == y.rank and x.t < y.t) end)
+
+    -- A cached pane may have been hidden or moved since; try the next one.
+    for i = 1, math.min(#order, 3) do
+      local c = order[i]
+      local res = goto_pane(client, c.host, c.session, c.block)
+      if res == "OK" then back[client] = here(ctx) return end
+      if res ~= "GONE" then return hint(ctx, "Can't reach " .. c.host) end
+    end
+    hint(ctx, "No pane needs you")
+  end,
+}
+rex.bind("ctrl+b>u", "attention_jump")
+
+rex.action{
+  name  = "pane_back",
+  title = "Back to Previous Pane",
+  run   = function(ctx)
+    local key = app_client(ctx)
+    local to = back[key]
+    if not to then return hint(ctx, "No previous pane yet") end
+    if to.block == ctx.block_id then return hint(ctx, "Already in the previous pane") end
+    local res = goto_pane(key, to.host, to.session, to.block)
+    if res == "GONE" then
+      back[key] = nil
+      return hint(ctx, "Previous pane was closed")
+    end
+    if res ~= "OK" then return hint(ctx, "Can't reach " .. to.host) end
+    back[key] = here(ctx)
+  end,
+}
+rex.bind("ctrl+b>t", "pane_back")
+
 -- ctrl+b p / ctrl+b q: a scratch shell per session (herdr's prefix+p / prefix+q).
 -- p floats it over this tab, starting it in the current pane's directory the
 -- first time; q inside it hides it. Hiding detaches the block, so the shell and its
