@@ -6,6 +6,7 @@ kubectl.fish
 orbctl.fish
 bun.fish
 copilot.fish
+grok.fish
 
 # functions
 pt.fish
