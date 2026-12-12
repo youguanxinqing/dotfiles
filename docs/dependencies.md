@@ -19,6 +19,53 @@ unit must also include `path = [ "%h/.local" ];`. Enable
 login environment. An already running service keeps its original PATH until
 it restarts.
 
+## Agent CLI upgrades on launch
+
+Codex checks for a new version on startup by itself. The Fish functions
+`claude`, `pi`, and `agy` run `bin/agent-update` first to do the same. Like
+Codex, it fetches the latest version in the background and caches it in
+`~/.local/state/agent-update/`, so a launch never waits on the network (about
+20 ms); when the cache already shows a newer version, it upgrades through
+whatever owns that install, then starts the CLI:
+
+| Platform | claude | pi | agy |
+|---|---|---|---|
+| macOS | Homebrew cask → `brew upgrade --cask` | pi.dev installer → `pi update` | Homebrew cask (agy's own updater is disabled) |
+| Debian / other Linux | npm under fnm's node → that npm | pi.dev installer → `pi update` | official manifest + SHA-512 into `~/.local/bin/agy`; agy updates itself, agent-update stays out |
+| NixOS | llm-agents.nix → `nixos-update` | llm-agents.nix → `nixos-update` | llm-agents.nix → `nixos-update` |
+
+It upgrades only from a terminal, at most once per refresh, and never touches
+`/nix/store`. A launch that finds another launch upgrading waits for it; a lock
+whose process is gone is removed. Version strings from the network are accepted
+only if they contain version characters.
+
+agy's Linux install skips the official installer's last step, `agy install`,
+because it appends PATH to shell profiles and purges aliases there, and on
+Debian `~/.config/fish` is this repository. `AGENT_UPDATE_DISABLE=1` turns it off.
+
+## Amp
+
+`modules/amp` runs Amp's official `https://ampcode.com/install.sh` on macOS and
+Debian: a native binary (no Node) in `~/.amp/bin/amp`, checked against a sha256
+from the same host, linked as `~/.local/bin/amp`. The installer edits the shell
+profile (`config.fish`, i.e. this repository) only when `~/.local/bin` is not on
+PATH, so it runs with `~/.local/bin` first and fails if `config.fish` changed.
+Amp updates itself in the background (`amp.updates.mode`, default `auto`), so it
+has no Fish wrapper. NixOS installs llm-agents.nix's `amp`, whose wrapper
+disables that updater; it moves with `nixos-update`. Homebrew core's `amp` formula is the
+unrelated amp.rs editor.
+
+## Pi: the pi.dev installer, not `npm -g`
+
+`modules/pi/install-cli.sh` runs `https://pi.dev/install.sh` detached from the
+terminal so it takes its default action without prompting. The installer pins
+transitive dependencies with a lockfile and installs to
+`~/.pi/agent/install/releases/<version>`, linked as `~/.local/bin/pi`, so pi no
+longer disappears when fnm's default Node changes (an `npm -g` copy lives inside
+one Node version). `~/.local/bin` is put first on its PATH so it never offers to
+edit a shell profile (which is this repository's `config.fish`). Pi still needs
+Node.js 22.19+ on PATH at runtime: it comes from fnm in an interactive shell.
+
 ## rexume: Homebrew on macOS, a static build on NixOS
 
 `modules/rexume` installs it with Homebrew and runs `rexume install` from

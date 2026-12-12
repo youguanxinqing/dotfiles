@@ -1,14 +1,6 @@
-# dotfiles profile 只装跨机器稳定的偏好；基础 config.toml 继续留给 Codex 写入
-# 项目信任、插件和 hook 状态。普通目录没有项目级 Codex 配置；只对这种目录给
-# 当前进程传 untrusted，免掉提示但不加载项目内容，也不改基础 config.toml。
-# 只要 root 到当前目录之间出现 .codex，就交回 Codex 让用户自己决定是否启用
-# 其配置、hooks 和 rules。
+# dotfiles profile 只装跨机器稳定的偏好；项目信任由 Codex 的本机配置管理。
 function codex
-    set -l cwd (pwd -P)
-    set -l root (command git rev-parse --show-toplevel 2>/dev/null; or echo $cwd)
-    set -l dir $cwd
     set -l profile_args
-    set -l trust_args
     set -l profile_supported true
     set -l command_name
     set -l option_takes_value false
@@ -50,28 +42,20 @@ function codex
         and not string match -qr '^(-p.+|--profile=)' -- $argv
         and test "$profile_supported" = true
         and test -f "$codex_config_home/dotfiles.config.toml"
-        # /permissions 选预设会把 approvals_reviewer 写回 profile（选 Full Access 写成
-        # user），sandbox 那一半却不落盘，于是之后每次启动都变成逐条问人。会话层的
-        # -c 压过 profile，会话内照样能切换。
+        # 默认 Full Access（和 claude 函数默认 --permission-mode auto 同理）：不进沙箱、
+        # 不逐条批准。/permissions 选预设会把 approvals_reviewer 写回 profile（选 Full
+        # Access 写成 user），sandbox 那一半却不落盘，所以三项都在会话层 -c 钉住；
+        # -c 压过 profile，会话内照样能用 /permissions 切换。显式 -s/-a 时让位给用户。
         set profile_args --profile dotfiles -c 'approvals_reviewer="auto_review"'
-    end
-
-    # --cd 会改变真正的项目根；奇异路径也不适合拼进 TOML key。
-    if not contains -- -C $argv; and not contains -- --cd $argv
-        and not string match -qr '^(-C.+|--cd=)' -- $argv
-        and not string match -qr '[\\"\r\n]' -- $root
-        while not test -e "$dir/.codex"
-            if test "$dir" = "$root"
-                # 用内联表而不是 projects."<path>".trust_level：Codex 的 -c 会在 key 的
-                # 每个点处切分、无视引号，路径里有点（如 ~/.herdr）就被当成未知字段。
-                set trust_args -c "projects={\"$root\"={trust_level=\"untrusted\"}}"
-                break
-            end
-            set -l parent (path dirname "$dir")
-            test "$parent" = "$dir"; and break
-            set dir $parent
+        if not contains -- -s $argv; and not contains -- --sandbox $argv
+            and not string match -qr '^(-s.+|--sandbox=)' -- $argv
+            set -a profile_args -c 'sandbox_mode="danger-full-access"'
+        end
+        if not contains -- -a $argv; and not contains -- --ask-for-approval $argv
+            and not string match -qr '^(-a.+|--ask-for-approval=)' -- $argv
+            set -a profile_args -c 'approval_policy="never"'
         end
     end
 
-    command codex $profile_args $trust_args $argv
+    command codex $profile_args $argv
 end

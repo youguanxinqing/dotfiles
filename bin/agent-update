@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# agent-update <command>
+#
+# Run before an agent CLI starts. It follows Codex's approach: the version check
+# runs in the background and its result is cached, so a launch never waits on
+# the network. When the cache already says a newer version exists, the upgrade
+# runs first and then the CLI starts.
+#
+# Only installs this script can upgrade correctly are touched:
+#   - Homebrew casks (macOS claude-code, antigravity-cli): `brew upgrade --cask`
+#   - pi's official managed install (macOS, Debian): `pi update`
+#   - global npm packages (Linux claude/codex via npm): the npm next to that node
+# Anything else (/nix/store, an unknown installer) is left to its owner: on
+# NixOS a flake update upgrades it, and npm/brew must not fight that.
+#
+# AGENT_UPDATE_TTL (seconds, default 6h) sets how old the cache may get before a
+# background refresh. AGENT_UPDATE_DISABLE=1 turns everything off.
+
+set -u
+
+cmd="${1:-}"
+[ -n "$cmd" ] || { echo "usage: agent-update <command>" >&2; exit 2; }
+[ "${AGENT_UPDATE_DISABLE:-0}" = 1 ] && exit 0
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/agent-update"
+ttl="${AGENT_UPDATE_TTL:-21600}"
+
+# Resolve symlinks without readlink -f (not in macOS < 12.3's readlink).
+resolve() {
+  local path="$1" dir link
+  while [ -L "$path" ]; do
+    dir="$(cd -P "$(dirname "$path")" && pwd)"
+    link="$(readlink "$path")"
+    case "$link" in
+      /*) path="$link" ;;
+      *) path="$dir/$link" ;;
+    esac
+  done
+  dir="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+# Sets kind, name, installed, and prefix for the install behind $cmd.
+detect() {
+  local bin real caskroom_path rest
+  bin="$(command -v "$cmd" 2>/dev/null)" || return 1
+  real="$(resolve "$bin")" || return 1
+  # Nix-built node packages keep a lib/node_modules layout too; they are
+  # read-only and upgraded by the flake, never by npm.
+  case "$real" in
+    /nix/store/*) return 1 ;;
+  esac
+
+  case "$real" in
+    */Caskroom/*/*/*) caskroom_path="$real" ;;
+    *)
+      # Casks can install a generated wrapper script instead of a symlink
+      # (antigravity-cli's `agy` is one). It names the Caskroom path inside.
+      caskroom_path=""
+      if [ -f "$real" ] && [ "$(wc -c < "$real")" -lt 4096 ]; then
+        caskroom_path="$(grep -o '/[^"'"'"' ]*/Caskroom/[^/"'"'"' ]*/[^/"'"'"' ]*/' "$real" 2>/dev/null | head -n 1)"
+      fi
+      ;;
+  esac
+  if [ -n "$caskroom_path" ]; then
+    kind=cask
+    prefix="${caskroom_path%%/Caskroom/*}"
+    rest="${caskroom_path#*/Caskroom/}"
+    name="${rest%%/*}"
+    rest="${rest#*/}"
+    installed="${rest%%/*}"
+    [ -n "$name" ] && [ -n "$installed" ]
+    return
+  fi
+
+  # pi.dev's installer: ~/.local/bin/pi -> <agent>/bin/pi (a launcher script)
+  # beside <agent>/install, which holds a marker and the active version.
+  rest="$(dirname "$(dirname "$real")")/install"
+  if [ -f "$rest/managed-install.json" ] && [ -f "$rest/current-version" ] \
+    && grep -q '"pi-managed-install"' "$rest/managed-install.json" 2>/dev/null; then
+    kind=pi-managed
+    prefix="$rest"
+    name="$cmd"
+    installed="$(sed -n 1p "$rest/current-version")"
+    launcher="$real"
+    [ -n "$installed" ]
+    return
+  fi
+
+  case "$real" in
+    */lib/node_modules/*)
+      kind=npm
+      prefix="${real%%/lib/node_modules/*}"
+      rest="${real#*/lib/node_modules/}"
+      case "$rest" in
+        @*/*) name="${rest%%/*}/$(printf '%s' "${rest#*/}" | cut -d/ -f1)" ;;
+        *) name="${rest%%/*}" ;;
+      esac
+      installed="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        "$prefix/lib/node_modules/$name/package.json" 2>/dev/null | head -n 1)"
+      [ -n "$installed" ]
+      return
+      ;;
+  esac
+  return 1
+}
+
+latest_version() {
+  local url
+  case "$kind" in
+    cask) url="https://formulae.brew.sh/api/cask/$name.json" ;;
+    npm) url="https://registry.npmjs.org/$name/latest" ;;
+    pi-managed) url="https://pi.dev/api/installer/releases/latest" ;;
+  esac
+  # The first "version" is the top-level one in all three; pi.dev pretty-prints.
+  curl -fsSL --max-time 10 "$url" 2>/dev/null \
+    | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
+    | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+# The cache records which install it describes, so switching the install
+# (fnm version, brew prefix) never applies a stale verdict.
+cache_key() { printf '%s %s %s' "$kind" "$prefix" "$name"; }
+
+refresh() {
+  local latest tmp
+  latest="$(latest_version)"
+  valid_version "$latest" || return 1
+  mkdir -p "$state_dir" || return 1
+  tmp="$state_dir/.$cmd.$$"
+  printf '%s\n%s\n' "$(cache_key)" "$latest" > "$tmp" && mv "$tmp" "$state_dir/$cmd"
+}
+
+upgrade() {
+  case "$kind" in
+    cask) "$prefix/bin/brew" upgrade --cask "$name" ;;
+    # The npm beside this node installs into the same global prefix.
+    npm) PATH="$prefix/bin:$PATH" "$prefix/bin/npm" install --global "$name@latest" ;;
+    # Pi's own updater keeps the install pinned to the release lockfile.
+    pi-managed) "$launcher" update ;;
+  esac
+}
+
+# True when $1 is a newer version than $2. Compares numeric fields split on
+# . , - +; a newer local build (prerelease channel) never counts as outdated.
+newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, x, /[.,+-]/); m = split(b, y, /[.,+-]/)
+    for (i = 1; i <= (n > m ? n : m); i++) {
+      if ((x[i] + 0) > (y[i] + 0)) exit 0
+      if ((x[i] + 0) < (y[i] + 0)) exit 1
+    }
+    exit 1
+  }'
+}
+
+# GNU stat reads `-f %m FILE` as "filesystem status of %m and FILE" and still
+# prints to stdout, so the BSD form must never be tried first on Linux: try
+# GNU's -c, then BSD's -f, and accept only an integer.
+file_age() {
+  local now mtime
+  now="$(date +%s)"
+  mtime="$(stat -c %Y "$1" 2>/dev/null)" || mtime="$(stat -f %m "$1" 2>/dev/null)" || return 1
+  case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
+  echo $((now - mtime))
+}
+
+# Versions come from the network and are echoed to the terminal: accept only
+# version characters, never escape sequences or whitespace.
+valid_version() {
+  case "$1" in ''|*[!0-9A-Za-z.,+_-]*) return 1 ;; esac
+}
+
+lock_dir() { printf '%s/.%s.lock' "$state_dir" "$cmd"; }
+
+# A lock whose owner is gone (killed, rebooted) must not block upgrades forever.
+lock_is_stale() {
+  local pid age
+  pid="$(cat "$1/pid" 2>/dev/null)"
+  if [ -n "$pid" ]; then
+    kill -0 "$pid" 2>/dev/null && return 1
+    return 0
+  fi
+  # Between mkdir and writing pid, or left by an older version: judge by age.
+  age="$(file_age "$1" 2>/dev/null)" || return 0
+  [ "$age" -ge 60 ]
+}
+
+# Another launch is upgrading this CLI: wait for it instead of starting the
+# half-replaced program. Bounded, so a hung brew never blocks a launch forever.
+wait_for_upgrade() {
+  local lock waited=0
+  lock="$(lock_dir)"
+  [ -d "$lock" ] || return 0
+  if lock_is_stale "$lock"; then
+    rm -rf "$lock"
+    return 0
+  fi
+  printf '\033[2m%s: waiting for another upgrade to finish...\033[0m\n' "$cmd" >&2
+  while [ -d "$lock" ] && [ "$waited" -lt 600 ]; do
+    sleep 1
+    waited=$((waited + 1))
+    if lock_is_stale "$lock"; then rm -rf "$lock"; break; fi
+  done
+}
+
+if [ "${2:-}" = --refresh ]; then
+  detect && refresh
+  exit
+fi
+
+wait_for_upgrade
+detect || exit 0
+cache="$state_dir/$cmd"
+latest=""
+if [ -f "$cache" ] && [ "$(sed -n 1p "$cache")" = "$(cache_key)" ]; then
+  latest="$(sed -n 2p "$cache")"
+  valid_version "$latest" || latest=""
+fi
+
+# Upgrade only for a person at a terminal: a script's `claude -p` must not
+# block on brew. Multiple panes launching at once share one upgrade.
+if [ -n "$latest" ] && newer "$latest" "$installed" \
+  && { [ "${AGENT_UPDATE_INTERACTIVE:-}" = 1 ] || { [ -t 0 ] && [ -t 1 ]; }; }; then
+  lock="$(lock_dir)"
+  if mkdir "$lock" 2>/dev/null; then
+    echo "$$" > "$lock/pid"
+    trap 'rm -rf "$lock"' EXIT
+    case "$kind" in
+      cask) via=brew ;;
+      pi-managed) via="pi update" ;;
+      *) via=npm ;;
+    esac
+    printf '\033[2m%s: %s -> %s, upgrading via %s...\033[0m\n' "$cmd" "$installed" "$latest" "$via" >&2
+    if upgrade >&2; then
+      detect || true
+    else
+      echo "$cmd: upgrade failed; starting $installed" >&2
+    fi
+    # One attempt per cache period: record what is installed now, so a failed
+    # or no-op upgrade is not retried on every launch until the next refresh.
+    printf '%s\n%s\n' "$(cache_key)" "$installed" > "$cache"
+    latest="$installed"
+    rm -rf "$lock"
+    trap - EXIT
+  else
+    # Lost the race to another launch: wait for its upgrade to finish.
+    wait_for_upgrade
+  fi
+fi
+
+age="$(file_age "$cache" 2>/dev/null)" || age="$ttl"
+if [ -z "$latest" ] || [ "$age" -ge "$ttl" ]; then
+  # Touch first so parallel launches do not each start a refresh.
+  [ -f "$cache" ] && touch "$cache"
+  nohup "$0" "$cmd" --refresh >/dev/null 2>&1 &
+fi
+exit 0

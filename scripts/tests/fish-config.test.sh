@@ -157,7 +157,7 @@ PATH="$TEST_BIN:$TEST_SYSTEM_PATH" FNM_TEST_LOG="$TEST_ROOT/fnm.log" \
   "$FISH_BIN" --no-config -c 'source "$TOOLCHAINS"'
 [[ ! -e "$TEST_ROOT/fnm.log" ]]
 
-# Codex skips only harmless trust prompts; project-local config still requires consent.
+# Codex must preserve saved project trust instead of overriding it on every launch.
 git -C "$TEST_REPO" init -q
 REPO_ROOT="$(git -C "$TEST_REPO" rev-parse --show-toplevel)"
 printf '#!/usr/bin/env bash\nprintf '\''%%s\\n'\'' "$@" > "$CODEX_TEST_LOG"\n' > "$TEST_BIN/codex"
@@ -167,16 +167,44 @@ printf 'model = "test"\n' > "$TEST_HOME/.codex/dotfiles.config.toml"
 PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/codex.log" \
   CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
   "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex launch'
-grep -Fqx -- '--profile' "$TEST_ROOT/codex.log"
-grep -Fqx -- 'dotfiles' "$TEST_ROOT/codex.log"
-grep -Fqx -- '-c' "$TEST_ROOT/codex.log"
-grep -Fqx "projects.\"$REPO_ROOT\".trust_level=\"untrusted\"" "$TEST_ROOT/codex.log"
+[[ "$(cat "$TEST_ROOT/codex.log")" == $'--profile\ndotfiles\n-c\napprovals_reviewer="auto_review"\n-c\nsandbox_mode="danger-full-access"\n-c\napproval_policy="never"\nlaunch' ]] || die "Codex must not override project trust in ordinary repositories."
+
+# A saved trusted repository (including paths with dots) must stay trusted.
+printf '[projects."%s"]\ntrust_level = "trusted"\n' "$REPO_ROOT" > "$TEST_HOME/.codex/config.toml"
+PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/codex.log" \
+  CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
+  "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex launch'
+[[ "$(cat "$TEST_ROOT/codex.log")" == $'--profile\ndotfiles\n-c\napprovals_reviewer="auto_review"\n-c\nsandbox_mode="danger-full-access"\n-c\napproval_policy="never"\nlaunch' ]] || die "Codex must preserve persisted project trust."
 
 mkdir "$TEST_REPO/.codex"
 PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/codex.log" \
   CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
   "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex launch'
-[[ "$(cat "$TEST_ROOT/codex.log")" == $'--profile\ndotfiles\n-c\napprovals_reviewer="auto_review"\nlaunch' ]] || die "Default Codex launch must pin the approvals reviewer."
+[[ "$(cat "$TEST_ROOT/codex.log")" == $'--profile\ndotfiles\n-c\napprovals_reviewer="auto_review"\n-c\nsandbox_mode="danger-full-access"\n-c\napproval_policy="never"\nlaunch' ]] || die "Default Codex launch must pin the approvals reviewer."
+
+# 显式 --sandbox / -a 让位给用户，不再叠 Full Access 的对应那一项。
+PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/codex.log" \
+  CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
+  "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex --sandbox read-only -a on-request launch'
+[[ "$(cat "$TEST_ROOT/codex.log")" == $'--profile\ndotfiles\n-c\napprovals_reviewer="auto_review"\n--sandbox\nread-only\n-a\non-request\nlaunch' ]] || die "Explicit Codex sandbox/approval flags must win over the Full Access default."
+
+# claude / pi / agy 启动前先跑 agent-update，再带原参数启动本体。
+for agent in claude pi agy; do
+  printf '#!/usr/bin/env bash\nprintf '\''%%s\\n'\'' "$(basename "$0")" "$@" >> "$AGENT_TEST_LOG"\n' > "$TEST_BIN/$agent"
+  chmod +x "$TEST_BIN/$agent"
+done
+cp "$TEST_BIN/claude" "$TEST_BIN/agent-update"
+for agent in claude pi agy; do
+  : > "$TEST_ROOT/agent.log"
+  PATH="$TEST_BIN:$TEST_SYSTEM_PATH" AGENT_TEST_LOG="$TEST_ROOT/agent.log" \
+    AGENT_FUNCTION="$ROOT/configs/fish/functions/$agent.fish" AGENT="$agent" \
+    "$FISH_BIN" --no-config -c 'source "$AGENT_FUNCTION"; $AGENT one "two words"'
+  log="$(cat "$TEST_ROOT/agent.log")"
+  [[ "$log" == "agent-update"$'\n'"$agent"$'\n'"$agent"$'\n'* ]] || die "$agent must run agent-update before starting: $log"
+  [[ "$log" == *$'\none\ntwo words' ]] || die "$agent must pass its arguments through: $log"
+done
+grep -Fq -- '--permission-mode auto --model "opus[1m]" --effort medium $argv' \
+  "$ROOT/configs/fish/functions/claude.fish" || die "claude must keep its default flags."
 
 # 用户显式选择的 profile 不得与默认 profile 叠加。
 PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/codex.log" \
