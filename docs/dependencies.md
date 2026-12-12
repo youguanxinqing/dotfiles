@@ -49,9 +49,14 @@ whatever owns that install, then starts the CLI:
 
 | Platform | claude | pi | agy |
 |---|---|---|---|
-| macOS | Homebrew cask → `brew upgrade --cask` | pi.dev installer → `pi update` | Homebrew cask (agy's own updater is disabled) |
-| Debian / other Linux | npm under fnm's node → that npm | pi.dev installer → `pi update` | official manifest + SHA-512 into `~/.local/bin/agy`; agy updates itself, agent-update stays out |
+| macOS | Homebrew cask → `brew upgrade --cask`; native installer (`~/.local/bin/claude`) → `claude update` | pi.dev installer → `pi update` | Homebrew cask (agy's own updater is disabled); official installer (`~/.local/bin/agy`) updates itself |
+| Debian / other Linux | npm under fnm's node → that npm; native installer → `claude update` | pi.dev installer → `pi update` | official manifest + SHA-512 into `~/.local/bin/agy`; agy updates itself, agent-update stays out |
 | NixOS | llm-agents.nix → `nixos-update` | llm-agents.nix → `nixos-update` | llm-agents.nix → `nixos-update` |
+
+A native Claude install is compared against the channel `claude update` follows
+(`autoUpdatesChannel` in `~/.claude/settings.json`, `latest` by default).
+`DISABLE_AUTOUPDATER` only switches off Claude's own background updater; to freeze a
+version, set `AGENT_UPDATE_DISABLE=1` as well.
 
 It upgrades only from a terminal, at most once per refresh, and never touches
 `/nix/store`. A launch that finds another launch upgrading waits for it; a lock

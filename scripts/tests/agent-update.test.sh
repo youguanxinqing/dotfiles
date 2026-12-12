@@ -45,6 +45,12 @@ printf '{\n  "kind": "pi-managed-install",\n  "schemaVersion": 1\n}\n' > "$PI_AG
 printf '1.8.0\n' > "$PI_AGENT/install/current-version"
 ln -s "$PI_AGENT/bin/pimanaged" "$TEST_ROOT/localbin/pimanaged"
 
+# Claude Code's native installer: ~/.local/bin/<cmd> -> <data>/claude/versions/<version>.
+mkdir -p "$TEST_ROOT/claude-data/claude/versions"
+printf '#!/bin/sh\necho "claude $*" >> "%s"\n' "$LOG" > "$TEST_ROOT/claude-data/claude/versions/2.1.334"
+chmod +x "$TEST_ROOT/claude-data/claude/versions/2.1.334"
+ln -s "$TEST_ROOT/claude-data/claude/versions/2.1.334" "$TEST_ROOT/localbin/nativeclaude"
+
 printf '#!/bin/sh\n' > "$TEST_ROOT/store/bin/storeagent"
 chmod +x "$TEST_ROOT/store/bin/storeagent"
 # On NixOS a node package resolves into /nix/store/<hash>/lib/node_modules/...;
@@ -59,6 +65,8 @@ case "\$url" in
   *formulae.brew.sh*linked-cask*) printf '{"token":"linked-cask","version":"%s","depends_on":{"version":"9"}}' "\$LATEST_LINKED" ;;
   *formulae.brew.sh*wrapped-cask*) printf '{"version":"%s"}' "\$LATEST_WRAPPED" ;;
   *pi.dev/api/installer/releases/latest) printf '{\n\t"schemaVersion": 1,\n\t"version": "%s",\n\t"packages": [{"version": "0.0.1"}]\n}' "\$LATEST_PI" ;;
+  *downloads.claude.ai/claude-code-releases/latest) printf '%s\n' "\$LATEST_CLAUDE" ;;
+  *downloads.claude.ai/claude-code-releases/stable) printf '%s\n' "\$LATEST_CLAUDE_STABLE" ;;
   *registry.npmjs.org/@scope/npm-agent/latest) printf '{"name":"@scope/npm-agent","version":"%s"}' "\$LATEST_NPM" ;;
   *) exit 22 ;;
 esac
@@ -69,6 +77,8 @@ run_update() {
   PATH="$TEST_ROOT/localbin:$BREW_PREFIX/bin:$NODE_PREFIX/bin:$TEST_ROOT/store/bin:$FAKE_BIN:$TEST_SYSTEM_PATH" \
     XDG_STATE_HOME="$TEST_ROOT/xdg" LATEST_LINKED="${LATEST_LINKED:-1.0}" LATEST_PI="${LATEST_PI:-1.8.0}" \
     LATEST_WRAPPED="${LATEST_WRAPPED:-2.0,77}" LATEST_NPM="${LATEST_NPM:-1.8.0}" \
+    LATEST_CLAUDE="${LATEST_CLAUDE:-2.1.334}" LATEST_CLAUDE_STABLE="${LATEST_CLAUDE_STABLE:-2.1.334}" \
+    CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$TEST_ROOT/claude-config}" \
     "$ROOT/bin/agent-update" "$@" < /dev/null
 }
 
@@ -91,6 +101,8 @@ wait_for_cache npmagent 1.10.0
 grep -Fq 'curl https://registry.npmjs.org/@scope/npm-agent/latest' "$LOG" || die "npm scope was not detected."
 LATEST_PI=1.10.0 run_update pimanaged
 wait_for_cache pimanaged 1.10.0
+LATEST_CLAUDE=2.1.346 run_update nativeclaude
+wait_for_cache nativeclaude 2.1.346
 grep -q '^brew\|^npm' "$LOG" && die "A launch without a cached verdict must not upgrade."
 
 # Not a terminal: a cached newer version still must not block a script.
@@ -106,6 +118,16 @@ AGENT_UPDATE_INTERACTIVE=1 run_update npmagent 2>/dev/null
 grep -Fqx 'npm install --global @scope/npm-agent@latest' "$LOG" || die "npm upgrade did not run."
 AGENT_UPDATE_INTERACTIVE=1 run_update pimanaged 2>/dev/null
 grep -Fqx 'pi update' "$LOG" || die "A managed pi must upgrade through pi update, not npm."
+AGENT_UPDATE_INTERACTIVE=1 run_update nativeclaude 2>/dev/null
+grep -Fqx 'claude update' "$LOG" || die "A native Claude install must upgrade through claude update."
+
+# The native install follows the channel `claude update` uses: stable when settings say so.
+mkdir -p "$TEST_ROOT/claude-stable"
+printf '{\n  "autoUpdatesChannel": "stable"\n}\n' > "$TEST_ROOT/claude-stable/settings.json"
+CLAUDE_CONFIG_DIR="$TEST_ROOT/claude-stable" LATEST_CLAUDE=2.1.346 LATEST_CLAUDE_STABLE=2.1.332 \
+  run_update nativeclaude --refresh
+[ "$(sed -n 2p "$TEST_ROOT/xdg/agent-update/nativeclaude")" = 2.1.332 ] \
+  || die "A native Claude on the stable channel was compared against latest."
 
 # A no-op upgrade (the fake brew changes nothing) is not retried every launch.
 : > "$LOG"

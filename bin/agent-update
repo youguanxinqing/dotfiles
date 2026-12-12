@@ -9,6 +9,7 @@
 # Only installs this script can upgrade correctly are touched:
 #   - Homebrew casks (macOS claude-code, antigravity-cli): `brew upgrade --cask`
 #   - pi's official managed install (macOS, Debian): `pi update`
+#   - Claude Code's native installer (~/.local/bin/claude): `claude update`
 #   - global npm packages (Linux claude/codex via npm): the npm next to that node
 # Anything else (/nix/store, an unknown installer) is left to its owner: on
 # NixOS a flake update upgrades it, and npm/brew must not fight that.
@@ -87,6 +88,20 @@ detect() {
     return
   fi
 
+  # Claude Code's native installer: ~/.local/bin/claude -> <data>/claude/versions/<version>,
+  # the binary itself named by its version.
+  case "$real" in
+    */claude/versions/*)
+      kind=claude-native
+      prefix="${real%/versions/*}"
+      name=claude
+      installed="$(basename "$real")"
+      launcher="$real"
+      valid_version "$installed"
+      return
+      ;;
+  esac
+
   case "$real" in
     */lib/node_modules/*)
       kind=npm
@@ -106,8 +121,17 @@ detect() {
 }
 
 latest_version() {
-  local url
+  local url channel
   case "$kind" in
+    claude-native)
+      # Same source and channel as `claude update`: the release pointer is plain text.
+      channel=latest
+      grep -Eq '"autoUpdatesChannel"[[:space:]]*:[[:space:]]*"stable"' \
+        "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null && channel=stable
+      curl -fsSL --max-time 10 "https://downloads.claude.ai/claude-code-releases/$channel" 2>/dev/null \
+        | head -n 1 | tr -d '[:space:]'
+      return
+      ;;
     cask) url="https://formulae.brew.sh/api/cask/$name.json" ;;
     npm) url="https://registry.npmjs.org/$name/latest" ;;
     pi-managed) url="https://pi.dev/api/installer/releases/latest" ;;
@@ -138,6 +162,7 @@ upgrade() {
     npm) PATH="$prefix/bin:$PATH" "$prefix/bin/npm" install --global "$name@latest" ;;
     # Pi's own updater keeps the install pinned to the release lockfile.
     pi-managed) "$launcher" update ;;
+    claude-native) "$launcher" update ;;
   esac
 }
 
@@ -229,6 +254,7 @@ if [ -n "$latest" ] && newer "$latest" "$installed" \
     case "$kind" in
       cask) via=brew ;;
       pi-managed) via="pi update" ;;
+      claude-native) via="claude update" ;;
       *) via=npm ;;
     esac
     printf '\033[2m%s: %s -> %s, upgrading via %s...\033[0m\n' "$cmd" "$installed" "$latest" "$via" >&2
