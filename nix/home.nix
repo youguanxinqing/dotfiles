@@ -4,6 +4,18 @@
 
 let
   dotfilesPackages = self.packages.${pkgs.stdenv.hostPlatform.system};
+  # The harnesses come from llm-agents.nix (see flake.nix): always the latest
+  # release, built against its own nixpkgs-unstable, isolated from the stable
+  # packages below. Their wrappers turn the vendors' self-updaters off, so they
+  # upgrade with `nixos-update` (which updates every flake input).
+  agentPackages = with self.inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}; [
+    amp
+    antigravity-cli
+    claude-code
+    codex
+    opencode
+    pi
+  ];
   piPackages = {
     inherit (dotfilesPackages) pi-knowledge pi-open-tui;
   };
@@ -30,7 +42,6 @@ in
       bat
       black
       cargo
-      claude-code
       clang-tools
       cmake
       delta
@@ -52,7 +63,6 @@ in
       libnotify
       neovimWithSqlite
       nodejs
-      opencode
       openssl
       perl
       pkg-config
@@ -80,6 +90,7 @@ in
       zoxide
       zstd
     ])
+    ++ agentPackages
     ++ (with dotfilesPackages; [
       ai-commit-message
       bootmux
@@ -158,7 +169,7 @@ in
   # Profile paths survive upgrades; leave unrelated local executables alone.
   home.activation.agentCliLinks = lib.hm.dag.entryAfter [ "writeBoundary" "linkGeneration" ] ''
     run mkdir -p ${lib.escapeShellArg "${config.home.homeDirectory}/.local/bin"}
-    for cli in claude opencode pi; do
+    for cli in agy amp claude codex opencode pi; do
       target=""
       for profile in ${lib.escapeShellArg config.home.profileDirectory} /run/current-system/sw; do
         if [ -x "$profile/bin/$cli" ]; then

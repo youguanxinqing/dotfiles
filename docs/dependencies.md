@@ -3,12 +3,31 @@
 Read this when adding a tool or plugin, changing a version ref, or investigating
 why one machine behaves differently from another.
 
-## NixOS agent CLI discovery
+## NixOS: AI harnesses from llm-agents.nix, everything else stable
 
-`nix/home.nix` installs Claude Code and OpenCode through Home Manager. Its
-activation links the available `claude`, `opencode`, and `pi` executables from
-the user profile or `/run/current-system/sw` into `~/.local/bin`. Pi is supplied
-by the machine's NixOS package set. These links follow profile upgrades and
+The harnesses (amp, agy, claude-code, codex, opencode, pi) come from
+`github:numtide/llm-agents.nix`, updated daily; nixos-unstable lags upstream by
+days and 26.05 by months. The input deliberately has no `nixpkgs.follows`: it
+builds against its own pinned nixpkgs-unstable, so each harness carries a
+private closure (verified: claude-code links glibc 2.44 while the stable
+system keeps 2.42) and nothing else on the machine leaves 26.05. The cost is a
+second nixpkgs evaluation and some duplicated store paths.
+
+Packaging: claude-code, amp, agy, and opencode repackage the vendors' release
+binaries (hashes pinned in llm-agents); pi is an npm lockfile build; codex is
+compiled from source. All six build without numtide's binary cache (only
+`cache.nixos.org`); codex is the slow one. Trusting `cache.numtide.com` would
+skip that build but lets that key serve any store path, so it is left to the
+machine's `nix.settings`, not this repository.
+
+`nix flake update` does not move a nested input: `/etc/nixos` would keep
+`dotfiles/llm-agents` at whatever this repository's `flake.lock` pinned.
+`nixos-update` therefore also runs `nix flake update <input>/llm-agents` for
+every input that has one.
+
+Home Manager activation links the available `agy`, `amp`, `claude`, `codex`,
+`opencode`, and `pi` executables from the user profile or
+`/run/current-system/sw` into `~/.local/bin`. These links follow profile upgrades and
 preserve existing local files.
 
 Both `home.sessionPath` and `systemd.user.sessionVariables.PATH` include

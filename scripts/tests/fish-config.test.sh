@@ -56,6 +56,8 @@ PATH="$TEST_BIN:$TEST_SYSTEM_PATH" NIXOS_UPDATE_FUNCTION="$NIXOS_UPDATE_FUNCTION
   NIXOS_FLAKE_DIR="$NIXOS_UPDATE_FLAKE" NIXOS_CONFIGURATION=test-host \
   "$FISH_BIN" --no-config -c 'source "$NIXOS_UPDATE_FUNCTION"; nixos-update'
 grep -Fqx "nix flake update --flake $NIXOS_UPDATE_FLAKE" "$NIXOS_UPDATE_LOG"
+# 没有 flake.lock（或没有 llm-agents）时不多跑一次 update。
+if grep -Fq 'llm-agents' "$NIXOS_UPDATE_LOG"; then die "nixos-update updated harnesses without a lock entry."; fi
 grep -Fqx "sudo nixos-rebuild test --flake $NIXOS_UPDATE_FLAKE#test-host" "$NIXOS_UPDATE_LOG"
 grep -Fqx "sudo nixos-rebuild switch --flake $NIXOS_UPDATE_FLAKE#test-host" "$NIXOS_UPDATE_LOG"
 
@@ -72,6 +74,23 @@ grep -Fqx "sudo nixos-rebuild test --flake $NIXOS_UPDATE_FLAKE#test-host" "$NIXO
 if grep -Fq 'nixos-rebuild switch' "$NIXOS_UPDATE_LOG"; then
   echo 'nixos-update switched after a failed test activation' >&2
   exit 1
+fi
+
+# 机器的 flake 把本仓库当输入：嵌套的 dotfiles/llm-agents 不会被 `nix flake update`
+# 带着升级（实测会停在本仓库 flake.lock 锁的版本），nixos-update 要显式更新它。
+if command -v jq >/dev/null 2>&1; then
+  printf '%s\n' '{"nodes":{"root":{"inputs":{"dotfiles":"dotfiles","nixpkgs":"nixpkgs","x":["dotfiles","nixpkgs"]}},' \
+    '"dotfiles":{"inputs":{"llm-agents":"llm-agents","nixpkgs":"nixpkgs"}},"nixpkgs":{},"llm-agents":{}},"root":"root","version":7}' \
+    > "$NIXOS_UPDATE_FLAKE/flake.lock"
+  : > "$NIXOS_UPDATE_LOG"
+  JQ_DIR="$(dirname "$(command -v jq)")"
+  PATH="$TEST_BIN:$JQ_DIR:$TEST_SYSTEM_PATH" NIXOS_UPDATE_FUNCTION="$NIXOS_UPDATE_FUNCTION" \
+    NIXOS_UPDATE_LOG="$NIXOS_UPDATE_LOG" \
+    NIXOS_FLAKE_DIR="$NIXOS_UPDATE_FLAKE" NIXOS_CONFIGURATION=test-host \
+    "$FISH_BIN" --no-config -c 'source "$NIXOS_UPDATE_FUNCTION"; nixos-update' >/dev/null
+  grep -Fqx "nix flake update dotfiles/llm-agents --flake $NIXOS_UPDATE_FLAKE" "$NIXOS_UPDATE_LOG" ||
+    die "nixos-update must update the nested llm-agents input: $(cat "$NIXOS_UPDATE_LOG")"
+  rm -f "$NIXOS_UPDATE_FLAKE/flake.lock"
 fi
 
 # Verify the integration is sourced and installs both requested bindings. The
