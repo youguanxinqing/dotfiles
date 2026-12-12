@@ -26,7 +26,13 @@ with no `.tmuxinator.y[a]ml` is rewritten to the global `default` project, whose
 layout derives root and session name from `$PWD`. Any invocation that names a
 project is forwarded untouched.
 
-Machine-local overrides belong in `~/.config/fish/local.d/local.fish`.
+Machine-local setup belongs in `~/.config/fish/local.d/*.fish`, sourced last
+so it can override the repository. On macOS and Debian `~/.config/fish` is this
+repository (the directory is gitignored); on NixOS it sits outside what Home
+Manager manages. Anything that only makes sense on one machine goes there: a
+kubeconfig, a company cluster, a line a tool installer (OrbStack, pi's, …)
+appended to `config.fish`. `config.fish` itself is compiled into the Home
+Manager fish config on NixOS, so a stray line there reaches every machine.
 
 On NixOS, `nixos-update` updates all flake inputs, activates the new generation
 temporarily with `nixos-rebuild test`, and runs

@@ -131,6 +131,24 @@ if [[ "$interactive" == *vendor-prompt* || "$interactive" == *vendor-history* ]]
   exit 1
 fi
 
+# 本机专属配置只从 local.d 进来：每个 *.fish 都加载，排在仓库配置之后能覆盖它。
+LOCAL_HOME="$TEST_ROOT/local-home"
+mkdir -p "$LOCAL_HOME/.config/fish/local.d"
+printf 'set -gx DOTFILES_LOCAL_A a\nset -gx BUN_INSTALL overridden\n' > "$LOCAL_HOME/.config/fish/local.d/a.fish"
+printf 'set -gx DOTFILES_LOCAL_B b\n' > "$LOCAL_HOME/.config/fish/local.d/b.fish"
+local_out="$(HOME="$LOCAL_HOME" PATH="$TEST_SYSTEM_PATH" CONFIG="$ROOT/configs/fish/config.fish" \
+  "$FISH_BIN" --no-config -c 'source "$CONFIG"; echo "$DOTFILES_LOCAL_A $DOTFILES_LOCAL_B $BUN_INSTALL"; set -q local_config; and echo leaked; true')"
+[[ "$local_out" == 'a b overridden' ]] || die "local.d drop-ins must all load after the repository config: $local_out"
+
+# 安装器（OrbStack 之类）会往 ~/.config/fish/config.fish 追加 source 行，而在 macOS /
+# Debian 上那就是本仓库的文件，NixOS 还会把它编进 Home Manager 配置。这类行属于 local.d。
+# PATH 统一在 conf.d/10-paths.fish；Amp / pi 等安装器追加的 fish_add_path 也算。
+if grep -Eq '^[[:space:]]*source[[:space:]]+(~|\$HOME)/\.' "$ROOT/configs/fish/config.fish" ||
+  grep -Eq '^[[:space:]]*fish_add_path' "$ROOT/configs/fish/config.fish" ||
+  grep -Fq 'KUBECONFIG' "$ROOT/configs/fish/config.fish"; then
+  die "configs/fish/config.fish carries machine-local setup; move it to ~/.config/fish/local.d/."
+fi
+
 # Non-interactive Fish shells must not create an fnm multishell PATH.
 printf '%s\n' '#!/usr/bin/env bash' 'printf called > "$FNM_TEST_LOG"' > "$TEST_BIN/fnm"
 chmod +x "$TEST_BIN/fnm"

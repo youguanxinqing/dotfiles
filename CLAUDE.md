@@ -42,7 +42,9 @@ logs, sockets, `session.json`, plugin code (herdr's plugins are 220M), any
 registry.
 
 The test: does it still mean anything on a different machine? If not, it stays
-out of the repo.
+out of the repo. Shell setup that fails that test (a kubeconfig, a line a tool
+installer appended to `config.fish`) goes in `~/.config/fish/local.d/*.fish`,
+which is gitignored and sourced last on macOS, Debian, and NixOS alike.
 
 ## Write scripts for bash 3.2
 
