@@ -62,7 +62,9 @@ function codex
         and not string match -qr '[\\"\r\n]' -- $root
         while not test -e "$dir/.codex"
             if test "$dir" = "$root"
-                set trust_args -c "projects.\"$root\".trust_level=\"untrusted\""
+                # 用内联表而不是 projects."<path>".trust_level：Codex 的 -c 会在 key 的
+                # 每个点处切分、无视引号，路径里有点（如 ~/.herdr）就被当成未知字段。
+                set trust_args -c "projects={\"$root\"={trust_level=\"untrusted\"}}"
                 break
             end
             set -l parent (path dirname "$dir")
