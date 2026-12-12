@@ -58,4 +58,13 @@ function codex
     end
 
     command codex $profile_args $argv
+    set -l codex_status $status
+
+    # Codex 把 /hooks 的信任写进最顶层，也就是 dotfiles profile；Orca 等不带 profile
+    # 启动的 Codex 只读 config.toml，install.sh 又会用仓库那份盖掉 profile。退出后
+    # 把 hook 状态搬回本机的 config.toml。
+    if set -q profile_args[1]; and command -q codex-hook-trust-sync
+        codex-hook-trust-sync
+    end
+    return $codex_status
 end

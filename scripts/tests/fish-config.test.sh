@@ -236,3 +236,20 @@ PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_TEST_LOG="$TEST_ROOT/
   CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
   "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex --strict-config doctor'
 [[ "$(cat "$TEST_ROOT/codex.log")" == $'--strict-config\ndoctor' ]] || die "Codex management commands must not get profile args."
+
+# 带默认 profile 的会话结束后把 hook 信任搬回 config.toml，且保留 Codex 的退出码；
+# 显式 profile 不搬。
+printf '#!/usr/bin/env bash\necho sync >> "$CODEX_SYNC_LOG"\n' > "$TEST_BIN/codex-hook-trust-sync"
+printf '#!/usr/bin/env bash\nexit 7\n' > "$TEST_BIN/codex"
+chmod +x "$TEST_BIN/codex-hook-trust-sync" "$TEST_BIN/codex"
+rm -f "$TEST_ROOT/sync.log"
+status=0
+PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_SYNC_LOG="$TEST_ROOT/sync.log" \
+  CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
+  "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex launch' || status=$?
+[[ "$status" == 7 ]] || die "The codex function must keep Codex's exit status, got $status."
+[[ "$(cat "$TEST_ROOT/sync.log")" == sync ]] || die "The codex function must sync hook trust after a profile session."
+PATH="$TEST_BIN:$TEST_SYSTEM_PATH" HOME="$TEST_HOME" CODEX_SYNC_LOG="$TEST_ROOT/sync.log" \
+  CODEX_FUNCTION="$ROOT/configs/fish/functions/codex.fish" CODEX_REPO="$TEST_REPO" \
+  "$FISH_BIN" --no-config -c 'source "$CODEX_FUNCTION"; cd "$CODEX_REPO/child"; codex --profile work launch' || true
+[[ "$(cat "$TEST_ROOT/sync.log")" == sync ]] || die "An explicit Codex profile must not sync hook trust."
