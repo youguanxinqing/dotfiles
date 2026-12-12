@@ -8,6 +8,13 @@
         "ctrl+alt+u": "scroll:halfPageUp",
         "ctrl+alt+d": "scroll:halfPageDown"
       }
+    },
+    {
+      "context": "Chat",
+      "bindings": {
+        "shift+up": null,
+        "shift+down": null
+      }
     }
   ]
 }
